@@ -14,6 +14,7 @@ import {
 import { user } from "@drizzle/schema";
 import { ADMIN_AUDIT } from "@/features/sortie/lib/admin-audit-actions";
 import { displayNameOf } from "@/features/sortie/lib/participant-name";
+import { mayBecomePurchaser } from "@/features/sortie/lib/swap-purchaser-rules";
 
 export type DebtStatus = (typeof debtStatus.enumValues)[number];
 export type OutingStatus = (typeof outingStatus.enumValues)[number];
@@ -141,6 +142,8 @@ export type AdminParticipantRef = {
   isAnon: boolean;
   isBuyer: boolean;
   hasAllocation: boolean;
+  /** Peut être désigné payeur par l'admin (cf. swap-purchaser-rules). */
+  canBePurchaser: boolean;
 };
 
 export type AdminAllocationRow = {
@@ -232,6 +235,7 @@ export async function getAdminDebtView(shortId: string): Promise<AdminDebtView |
         anonName: participants.anonName,
         anonEmail: participants.anonEmail,
         userId: participants.userId,
+        response: participants.response,
         userName: user.name,
         userEmail: user.email,
       })
@@ -270,6 +274,12 @@ export async function getAdminDebtView(shortId: string): Promise<AdminDebtView |
     isAnon: !p.userId,
     isBuyer: p.id === purchase.purchaserParticipantId,
     hasAllocation: allocsByParticipant.has(p.id),
+    canBePurchaser: mayBecomePurchaser({
+      outingId: outing.id,
+      participantOutingId: outing.id,
+      response: p.response,
+      hasAllocation: allocsByParticipant.has(p.id),
+    }),
   }));
 
   const nameOf = (id: string) => participantsView.find((p) => p.id === id)?.name ?? "—";
