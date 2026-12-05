@@ -32,6 +32,7 @@ import {
   UNSUPPORTED_MODE_MESSAGE,
 } from "@/features/sortie/lib/admin-purchase-corrections";
 import type { FormActionState } from "./outing-actions";
+import { shortIdSchema } from "./schemas";
 import { formDataToObject } from "@/features/sortie/lib/form-data";
 
 const MAX_DEBT_CENTS = 100_000_00;
@@ -67,8 +68,6 @@ async function revalidateForOuting(outing: { slug: string | null; shortId: strin
   revalidatePath("/admin/dettes");
   revalidatePath(`/admin/dettes/${outing.shortId}`);
   revalidatePath(`/${canonical}/dettes`);
-  // Seat corrections change the public headcount.
-  revalidatePath(`/${canonical}`);
 }
 
 // Charge en un round-trip la dette + l'outing parente (slug/shortId pour
@@ -607,7 +606,7 @@ export async function adminUpdatePurchasePriceAction(
 }
 
 const addAllocationSchema = z.object({
-  shortId: z.string().min(1),
+  shortId: shortIdSchema,
   participantId: z.string().uuid(),
   // Seat count the admin page was showing: a double submit or a stale page
   // carries an outdated count and is refused under the purchase lock.

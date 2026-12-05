@@ -21,8 +21,11 @@ type Extras = { extraAdults: number; extraChildren: number };
  * not yet served is not counted twice.
  */
 export function extrasAfterAddingSeat(c: Extras & { adultSeatsBefore: number }): Extras {
+  // One step at a time, so that removing the seat again undoes exactly this
+  // (a person can already hold more seats than announced, after a cession).
+  const everyoneServed = c.adultSeatsBefore >= 1 + c.extraAdults;
   return {
-    extraAdults: Math.max(c.extraAdults, c.adultSeatsBefore),
+    extraAdults: everyoneServed ? c.extraAdults + 1 : c.extraAdults,
     extraChildren: c.extraChildren,
   };
 }
@@ -36,15 +39,15 @@ export function extrasAfterRemovingSeat(
   c: Extras & { adultSeatsBefore: number; childSeatsBefore: number; isChild: boolean }
 ): Extras {
   if (c.isChild) {
-    const allServed = c.childSeatsBefore === c.extraChildren;
+    const everyoneServed = c.extraChildren > 0 && c.childSeatsBefore >= c.extraChildren;
     return {
       extraAdults: c.extraAdults,
-      extraChildren: allServed && c.extraChildren > 0 ? c.extraChildren - 1 : c.extraChildren,
+      extraChildren: everyoneServed ? c.extraChildren - 1 : c.extraChildren,
     };
   }
-  const allServed = c.adultSeatsBefore >= 2 && c.adultSeatsBefore === 1 + c.extraAdults;
+  const everyoneServed = c.extraAdults > 0 && c.adultSeatsBefore >= 1 + c.extraAdults;
   return {
-    extraAdults: allServed ? c.extraAdults - 1 : c.extraAdults,
+    extraAdults: everyoneServed ? c.extraAdults - 1 : c.extraAdults,
     extraChildren: c.extraChildren,
   };
 }

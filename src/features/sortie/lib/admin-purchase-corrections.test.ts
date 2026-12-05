@@ -69,6 +69,20 @@ describe("extrasAfterRemovingSeat", () => {
     ).toEqual(none);
   });
 
+  it("revient au départ même si la personne avait déjà une place en plus sans invité (cession)", () => {
+    // B received A's seat by cession: 2 seats, 0 guest announced.
+    const added = extrasAfterAddingSeat({ ...none, adultSeatsBefore: 2 });
+    expect(added).toEqual({ extraAdults: 1, extraChildren: 0 });
+    expect(
+      extrasAfterRemovingSeat({
+        ...added,
+        adultSeatsBefore: 3,
+        childSeatsBefore: 0,
+        isChild: false,
+      })
+    ).toEqual(none);
+  });
+
   it("un ajout suivi d'un retrait revient au départ (pas d'invité fantôme)", () => {
     const added = extrasAfterAddingSeat({ ...none, adultSeatsBefore: 1 });
     expect(

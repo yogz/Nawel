@@ -33,6 +33,7 @@ export function AdminAllocationRemoveForm({ allocationId, participantName }: Pro
       <button
         type="submit"
         disabled={pending}
+        aria-label={`Retirer la place de ${participantName}`}
         className="inline-flex h-8 items-center gap-1 rounded-full border border-surface-400 px-3 text-xs text-ink-500 transition-colors hover:border-red-700 hover:text-red-700 disabled:opacity-40 motion-safe:active:scale-95"
       >
         <X size={12} strokeWidth={2.2} />
