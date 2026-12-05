@@ -9,6 +9,46 @@ import { shortIdSchema } from "@/features/sortie/actions/schemas";
 
 export const UNSUPPORTED_MODE_MESSAGE = "Ce mode de tarif n'est pas géré ici.";
 
+/** Same ceiling as the RSVP and « Qui vient ? » forms. */
+export const MAX_GUESTS_PER_PERSON = 10;
+
+type Extras = { extraAdults: number; extraChildren: number };
+
+/**
+ * Guests follow the seats beyond a person's first one, so the public headcount
+ * matches what was bought. Adding an ADULT seat: the first seat is the
+ * person's own, each further one is a guest. A guest already announced but
+ * not yet served is not counted twice.
+ */
+export function extrasAfterAddingSeat(c: Extras & { adultSeatsBefore: number }): Extras {
+  return {
+    extraAdults: Math.max(c.extraAdults, c.adultSeatsBefore),
+    extraChildren: c.extraChildren,
+  };
+}
+
+/**
+ * Removing one seat (counts taken BEFORE the removal). A guest goes away only
+ * when every announced person was served; removing someone's only seat changes
+ * nothing, they still come (they may have bought their own ticket).
+ */
+export function extrasAfterRemovingSeat(
+  c: Extras & { adultSeatsBefore: number; childSeatsBefore: number; isChild: boolean }
+): Extras {
+  if (c.isChild) {
+    const allServed = c.childSeatsBefore === c.extraChildren;
+    return {
+      extraAdults: c.extraAdults,
+      extraChildren: allServed && c.extraChildren > 0 ? c.extraChildren - 1 : c.extraChildren,
+    };
+  }
+  const allServed = c.adultSeatsBefore >= 2 && c.adultSeatsBefore === 1 + c.extraAdults;
+  return {
+    extraAdults: allServed ? c.extraAdults - 1 : c.extraAdults,
+    extraChildren: c.extraChildren,
+  };
+}
+
 const MAX_PRICE_EUROS = 10_000;
 
 // The form posts euros; the DB stores cents. An empty field is invalid, not 0

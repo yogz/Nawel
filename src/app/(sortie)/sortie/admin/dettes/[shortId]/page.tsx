@@ -8,6 +8,8 @@ import { SwapPurchaserForm } from "@/features/sortie/components/admin/swap-purch
 import { AdminDebtRow } from "@/features/sortie/components/admin/admin-debt-row";
 import { AdminAllocationGiftForm } from "@/features/sortie/components/admin/admin-allocation-gift-form";
 import { AdminPurchasePriceForm } from "@/features/sortie/components/admin/admin-purchase-price-form";
+import { AdminAllocationAddForm } from "@/features/sortie/components/admin/admin-allocation-add-form";
+import { AdminAllocationRemoveForm } from "@/features/sortie/components/admin/admin-allocation-remove-form";
 import { isLedgerLockingStatus } from "@/features/sortie/lib/compute-debt-rows";
 import { UNSUPPORTED_MODE_MESSAGE } from "@/features/sortie/lib/admin-purchase-corrections";
 
@@ -155,10 +157,27 @@ export default async function AdminDebtDetailPage({ params }: Props) {
                 {a.participantId !== purchase.purchaserParticipantId ? (
                   <AdminAllocationGiftForm allocationId={a.id} gifted={a.giftedAt !== null} />
                 ) : null}
+                <AdminAllocationRemoveForm
+                  allocationId={a.id}
+                  participantName={a.participantName}
+                />
               </span>
             </li>
           ))}
         </ul>
+        <div className="mt-4">
+          {seatAndPriceEditable ? (
+            <AdminAllocationAddForm
+              shortId={outing.shortId}
+              seatCount={allocations.length}
+              candidates={participants
+                .filter((p) => p.isConfirmed)
+                .map((p) => ({ participantId: p.id, name: p.name }))}
+            />
+          ) : (
+            <p className="text-xs text-ink-400">{UNSUPPORTED_MODE_MESSAGE}</p>
+          )}
+        </div>
       </section>
 
       {/* After the seats on purpose: fix who is served first, then the price,

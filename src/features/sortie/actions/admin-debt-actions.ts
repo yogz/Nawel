@@ -26,6 +26,9 @@ import {
 import { mayBecomePurchaser } from "@/features/sortie/lib/swap-purchaser-rules";
 import {
   adminPriceSchema,
+  extrasAfterAddingSeat,
+  extrasAfterRemovingSeat,
+  MAX_GUESTS_PER_PERSON,
   UNSUPPORTED_MODE_MESSAGE,
 } from "@/features/sortie/lib/admin-purchase-corrections";
 import type { FormActionState } from "./outing-actions";
@@ -597,6 +600,194 @@ export async function adminUpdatePurchasePriceAction(
         purchaseId: purchase.id,
         before: { uniquePriceCents: purchase.uniquePriceCents, debts: debtsBefore },
         after: { uniquePriceCents: priceCents, debts: debtsAfter },
+      }),
+    });
+    return null;
+  });
+}
+
+const addAllocationSchema = z.object({
+  shortId: z.string().min(1),
+  participantId: z.string().uuid(),
+  // Seat count the admin page was showing: a double submit or a stale page
+  // carries an outdated count and is refused under the purchase lock.
+  expectedSeatCount: z.coerce.number().int().min(0),
+});
+
+/**
+ * Adds one adult seat to a confirmed participant on an existing purchase
+ * (mode `unique` only). A seat beyond the person's first one is a guest:
+ * their headcount follows (cf. `extrasAfterAddingSeat`).
+ */
+export async function adminAddAllocationAction(
+  _prev: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const session = await assertSortieAdmin();
+  const parsed = addAllocationSchema.safeParse(formDataToObject(formData));
+  if (!parsed.success) {
+    return { message: "Choisis un participant." };
+  }
+  const { shortId, participantId, expectedSeatCount } = parsed.data;
+
+  const outing = await loadOutingRef(shortId);
+  if (!outing) {
+    return { message: "Sortie introuvable." };
+  }
+
+  return runPurchaseCorrection(outing, async (tx, purchase) => {
+    if (purchase.pricingMode !== "unique") {
+      return UNSUPPORTED_MODE_MESSAGE;
+    }
+    const seats = await tx
+      .select({
+        participantId: purchaseAllocations.participantId,
+        isChild: purchaseAllocations.isChild,
+      })
+      .from(purchaseAllocations)
+      .where(eq(purchaseAllocations.purchaseId, purchase.id));
+    if (seats.length !== expectedSeatCount) {
+      return "La liste des places a changé. Recharge la page.";
+    }
+
+    const [person] = await tx
+      .select({
+        outingId: participants.outingId,
+        response: participants.response,
+        extraAdults: participants.extraAdults,
+        extraChildren: participants.extraChildren,
+      })
+      .from(participants)
+      .where(eq(participants.id, participantId));
+    if (!person || person.outingId !== outing.id || person.response !== "yes") {
+      return "Ce participant doit être confirmé sur cette sortie.";
+    }
+
+    const extrasBefore = {
+      extraAdults: person.extraAdults,
+      extraChildren: person.extraChildren,
+    };
+    const extrasAfter = extrasAfterAddingSeat({
+      ...extrasBefore,
+      adultSeatsBefore: seats.filter((s) => s.participantId === participantId && !s.isChild).length,
+    });
+    if (extrasAfter.extraAdults > MAX_GUESTS_PER_PERSON) {
+      return `Maximum ${MAX_GUESTS_PER_PERSON} invités par personne.`;
+    }
+
+    const debtsBefore = await debtsSnapshot(tx, outing.id);
+    const [allocation] = await tx
+      .insert(purchaseAllocations)
+      .values({ purchaseId: purchase.id, participantId, isChild: false })
+      .returning({ id: purchaseAllocations.id });
+    if (extrasAfter.extraAdults !== extrasBefore.extraAdults) {
+      await tx
+        .update(participants)
+        .set({ extraAdults: extrasAfter.extraAdults })
+        .where(eq(participants.id, participantId));
+    }
+    await tx
+      .update(purchases)
+      .set({ totalPlaces: seats.length + 1 })
+      .where(eq(purchases.id, purchase.id));
+    const debtsAfter = await recomputeDebtsForPurchase(tx, purchase);
+    await tx.insert(auditLog).values({
+      outingId: outing.id,
+      actorUserId: session.user.id,
+      action: ADMIN_AUDIT.ALLOCATION_ADMIN_ADDED,
+      payload: JSON.stringify({
+        purchaseId: purchase.id,
+        allocationId: allocation.id,
+        participantId,
+        extrasBefore,
+        extrasAfter,
+        debtsBefore,
+        debtsAfter,
+      }),
+    });
+    return null;
+  });
+}
+
+/**
+ * Removes one seat from a purchase (any pricing mode). Never the last one.
+ * Removing a guest's seat lowers the person's headcount; removing their only
+ * seat does not (cf. `extrasAfterRemovingSeat`).
+ */
+export async function adminRemoveAllocationAction(
+  _prev: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const session = await assertSortieAdmin();
+  const parsed = allocationGiftSchema.safeParse(formDataToObject(formData));
+  if (!parsed.success) {
+    return { errors: parsed.error.flatten().fieldErrors };
+  }
+  const { allocationId } = parsed.data;
+
+  const ctx = await loadAllocationContext(allocationId);
+  if (!ctx) {
+    return { message: "Place introuvable." };
+  }
+  const { outing } = ctx;
+
+  return runPurchaseCorrection(outing, async (tx, purchase) => {
+    const seats = await tx
+      .select()
+      .from(purchaseAllocations)
+      .where(eq(purchaseAllocations.purchaseId, purchase.id));
+    const seat = seats.find((s) => s.id === allocationId);
+    if (!seat) {
+      // Already removed (double submit): nothing left to do.
+      return null;
+    }
+    if (seats.length <= 1) {
+      return "Impossible de retirer la dernière place d'un achat.";
+    }
+
+    const [person] = await tx
+      .select({
+        extraAdults: participants.extraAdults,
+        extraChildren: participants.extraChildren,
+      })
+      .from(participants)
+      .where(eq(participants.id, seat.participantId));
+    const extrasBefore = {
+      extraAdults: person.extraAdults,
+      extraChildren: person.extraChildren,
+    };
+    const ownSeats = seats.filter((s) => s.participantId === seat.participantId);
+    const extrasAfter = extrasAfterRemovingSeat({
+      ...extrasBefore,
+      adultSeatsBefore: ownSeats.filter((s) => !s.isChild).length,
+      childSeatsBefore: ownSeats.filter((s) => s.isChild).length,
+      isChild: seat.isChild,
+    });
+
+    const debtsBefore = await debtsSnapshot(tx, outing.id);
+    await tx.delete(purchaseAllocations).where(eq(purchaseAllocations.id, seat.id));
+    if (
+      extrasAfter.extraAdults !== extrasBefore.extraAdults ||
+      extrasAfter.extraChildren !== extrasBefore.extraChildren
+    ) {
+      await tx.update(participants).set(extrasAfter).where(eq(participants.id, seat.participantId));
+    }
+    await tx
+      .update(purchases)
+      .set({ totalPlaces: seats.length - 1 })
+      .where(eq(purchases.id, purchase.id));
+    const debtsAfter = await recomputeDebtsForPurchase(tx, purchase);
+    await tx.insert(auditLog).values({
+      outingId: outing.id,
+      actorUserId: session.user.id,
+      action: ADMIN_AUDIT.ALLOCATION_ADMIN_REMOVED,
+      payload: JSON.stringify({
+        purchaseId: purchase.id,
+        removed: seat,
+        extrasBefore,
+        extrasAfter,
+        debtsBefore,
+        debtsAfter,
       }),
     });
     return null;

@@ -144,6 +144,8 @@ export type AdminParticipantRef = {
   hasAllocation: boolean;
   /** Peut être désigné payeur par l'admin (cf. swap-purchaser-rules). */
   canBePurchaser: boolean;
+  /** A répondu « oui » : peut recevoir une place ajoutée par l'admin. */
+  isConfirmed: boolean;
 };
 
 export type AdminAllocationRow = {
@@ -280,6 +282,7 @@ export async function getAdminDebtView(shortId: string): Promise<AdminDebtView |
       response: p.response,
       hasAllocation: allocsByParticipant.has(p.id),
     }),
+    isConfirmed: p.response === "yes",
   }));
 
   const nameOf = (id: string) => participantsView.find((p) => p.id === id)?.name ?? "—";
