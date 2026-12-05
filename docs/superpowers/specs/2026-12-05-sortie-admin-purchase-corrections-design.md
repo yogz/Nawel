@@ -1,6 +1,6 @@
 # Sortie — corriger un achat depuis l'admin
 
-Date : 2026-12-05 · Statut : conception validée par l'owner en chat (« oui ») · Périmètre : app
+Date : 2026-12-05 · Statut : conception validée par l'owner en chat (« oui »), ajustée après revue sécurité et avocat du diable · Périmètre : app
 Sortie uniquement, page admin `/admin/dettes/[shortId]`. Conception courte (petit changement).
 
 ## 1. Intention
@@ -22,20 +22,23 @@ L'owner veut pouvoir faire ces corrections **lui-même depuis l'admin**, sans sc
 
 Sur la page admin des dettes d'une sortie, en plus de la bascule du payeur (PR #237) :
 
-1. **Modifier le prix** de l'achat (modes `unique` et `category`).
-2. **Ajouter une place** à un participant confirmé de la sortie (adulte ou enfant).
+1. **Modifier le prix** de l'achat.
+2. **Ajouter une place** à un participant confirmé de la sortie.
 3. **Retirer une place**.
 
 Après chaque correction, les dettes sont re-dérivées par `recomputeDebtsForPurchase` (source de
-vérité unique, gère les places offertes) et une ligne est écrite au journal d'audit.
+vérité unique, gère les places offertes) et une ligne est écrite au journal d'audit, avec les
+dettes avant et après.
 
 ## 3. Non-objectifs
 
 - Créer une sortie « pour le compte d'un ami » ou déclarer dès l'achat qu'un autre a payé.
-- Mode `nominal` (prix par place) pour le prix et l'ajout : la page l'indique, la correction passe
-  par le payeur (`/achat/modifier`). Le retrait fonctionne dans tous les modes.
+- Modes de tarif `category` (adulte/enfant) et `nominal` (prix par place) pour le prix et l'ajout :
+  la page l'indique. Seul le mode `unique`, le cas courant, est géré. Le retrait fonctionne dans
+  tous les modes. Un cas `category` à corriger resterait un script ; on étendra si ça arrive.
 - Changer le mode de tarif. Ajouter ou retirer un participant (existe déjà : `/admin/assign`).
-- Refactorer `editPurchaseAction` (chemin payeur) : on ne le touche pas.
+- Toucher aux chemins utilisateur (`editPurchaseAction`, cession, offre, `recomputeDebtsForPurchase`).
+- Prévenir les participants par e-mail (une phrase sur la page rappelle de le faire soi-même).
 
 ## 4. Anti-objectifs
 
@@ -43,6 +46,9 @@ vérité unique, gère les places offertes) et une ligne est écrite au journal 
   `declared_paid` ou `confirmed` (`DebtLockError`, verrou `FOR UPDATE` existant).
 - **Écrire aux participants à l'insu de l'owner** : une correction admin n'envoie aucun e-mail.
 - **Dé-offrir silencieusement** une place : tout recalcul passe par `recomputeDebtsForPurchase`.
+- **Doubler une dette par un double envoi** : l'ajout porte le nombre de places vu par la page ; le
+  serveur refuse s'il a changé.
+- **Laisser un invité fantôme** au compteur public après un ajout suivi d'un retrait.
 
 ## 5. Approches
 
@@ -57,47 +63,56 @@ vérité unique, gère les places offertes) et une ligne est écrite au journal 
 
 ## 6. Conception
 
-**Règles pures** (`src/features/sortie/lib/admin-purchase-corrections.ts`, testées) :
+**Module pur testé** (`src/features/sortie/lib/admin-purchase-corrections.ts`) :
 
-- `mayReceiveSeat` : le bénéficiaire appartient à la sortie et a répondu `yes`.
-- `extrasAfterAddingSeat` : le nombre de personnes annoncé par un participant
-  (`1 + extraAdults + extraChildren`) ne doit jamais être inférieur à ses places. Si l'ajout fait
-  dépasser, on augmente `extraAdults` (ou `extraChildren` pour une place enfant) d'autant. Ainsi la
-  page publique compte bien les invités. Le **retrait** ne touche pas aux invités : retirer une
-  place de l'achat ne veut pas dire que la personne ne vient plus (elle a pu prendre sa place
-  elle-même).
-- `mayRemoveSeat` : on ne retire pas la dernière place d'un achat.
+- `adminPriceSchema` : prix en euros → centimes, 0 accepté, plafond 10 000 € (attrape « 5900 »
+  saisi pour « 59 »), vide ou non numérique refusé.
+- `extrasAfterAddingSeat` / `extrasAfterRemovingSeat` : **les invités suivent les places au-delà de
+  la première.** La 1re place d'une personne est la sienne ; chaque place suivante ajoute un invité
+  (sans recompter un invité déjà annoncé). Retirer une place en plus retire un invité, seulement si
+  tous ses annoncés étaient servis. Retirer l'unique place d'une personne ne change rien : elle
+  vient toujours (elle a pu prendre sa place elle-même). Plafond : 10 invités par personne, comme
+  les formulaires.
 
-**Actions** (`admin-debt-actions.ts`, toutes derrière `assertSortieAdmin`) :
+**Actions** (`admin-debt-actions.ts`, toutes derrière `assertSortieAdmin` : rôle, 2FA, step-up) :
+`adminUpdatePurchasePriceAction`, `adminAddAllocationAction`, `adminRemoveAllocationAction`.
 
-- `adminUpdatePurchasePriceAction` — prix en euros (0 accepté, plafond identique à l'achat :
-  10 000 €), refuse le mode `nominal`.
-- `adminAddAllocationAction` — participant + adulte/enfant ; refuse le mode `nominal` ; plafond
-  `MAX_PLACES_PER_OUTING` (100).
-- `adminRemoveAllocationAction` — par identifiant de place.
+Dans chaque transaction : verrou `FOR UPDATE` sur la ligne d'achat en premier, et c'est cette
+ligne verrouillée qui sert à tout (un prix ou un payeur changé ailleurs entre-temps est pris en
+compte) ; mutation ; `totalPlaces` recalé sur le nombre réel de places ;
+`recomputeDebtsForPurchase` ; audit (`PURCHASE_ADMIN_PRICE_UPDATED`, `ALLOCATION_ADMIN_ADDED`,
+`ALLOCATION_ADMIN_REMOVED`, ajoutés à `ADMIN_AUDIT` pour apparaître dans l'historique de la page).
+Puis revalidation de la page admin, de la page dettes et de la page publique.
 
-Dans chaque transaction : verrou sur la ligne d'achat (`FOR UPDATE`, évite le double-clic),
-mutation, `totalPlaces` recalé sur le nombre réel de places, `recomputeDebtsForPurchase`, audit
-(`PURCHASE_ADMIN_PRICE_UPDATED`, `ALLOCATION_ADMIN_ADDED`, `ALLOCATION_ADMIN_REMOVED`, ajoutés à
-`ADMIN_AUDIT` pour apparaître dans l'historique de la page). Puis revalidation de la page admin,
-de la page dettes et de la page publique de la sortie.
+Pas de refus sur une sortie annulée : les dettes y restent actives et les actions admin voisines
+ne filtrent pas non plus.
 
-**Page** (`/admin/dettes/[shortId]`) :
+**Risque accepté** : la cession, l'offre et l'édition de prix côté payeur ne verrouillent pas la
+ligne d'achat. Croisées à quelques millisecondes près avec une correction admin sur une sortie sans
+aucune dette, deux recalculs pourraient se chevaucher. Défaut déjà présent entre ces chemins,
+fenêtre minuscule, un seul admin : non traité ici.
+
+**Page** (`/admin/dettes/[shortId]`), places avant le prix pour ne pas recréer les dettes à chaque
+ajout :
 
 ```
 PAYEUR   Julien                         [Choisir un payeur ▾] [Basculer]
          6 places · mode unique · 59,00 €/place
-         Prix la place [ 59,00 ] €      [Modifier le prix]
 ALLOCATIONS (6)
   Nicolas                               [Offrir] [Retirer]
   Julien                                [Retirer]
   …
-  Ajouter une place à [participant ▾]  ☐ enfant   [Ajouter]
-DETTES   (recalculées après chaque correction)
+  Ajouter une place à [Choisir… ▾]     [Ajouter]
+PRIX     Prix la place (€) [ 59,00 ]    [Modifier le prix]
+         Aucun mail n'est envoyé par ces corrections, préviens les personnes concernées.
+         Chaque correction recalcule les dettes, y compris un montant ajusté ou une dette
+         supprimée à la main.
+DETTES   …
 ```
 
-La liste des places reste à plat (une ligne par place), comme aujourd'hui.
+La liste des places reste à plat (une ligne par place). Le menu d'ajout garde la personne
+sélectionnée après l'envoi (trois places de suite pour la même personne = trois clics).
 
 ## 7. Laissé au constructeur
 
-Libellés exacts, découpage des composants de formulaire, forme des tests.
+Libellés exacts hors ceux fixés par le plan, découpage interne des composants.
