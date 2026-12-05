@@ -7,7 +7,9 @@ import { Eyebrow } from "@/features/sortie/components/eyebrow";
 import { SwapPurchaserForm } from "@/features/sortie/components/admin/swap-purchaser-form";
 import { AdminDebtRow } from "@/features/sortie/components/admin/admin-debt-row";
 import { AdminAllocationGiftForm } from "@/features/sortie/components/admin/admin-allocation-gift-form";
+import { AdminPurchasePriceForm } from "@/features/sortie/components/admin/admin-purchase-price-form";
 import { isLedgerLockingStatus } from "@/features/sortie/lib/compute-debt-rows";
+import { UNSUPPORTED_MODE_MESSAGE } from "@/features/sortie/lib/admin-purchase-corrections";
 
 export const metadata = {
   title: "Dettes — admin",
@@ -58,6 +60,8 @@ export default async function AdminDebtDetailPage({ params }: Props) {
   const swapLocked = debtRows.some((d) => isLedgerLockingStatus(d.status));
   const canonical = canonicalPathSegment({ slug: outing.slug, shortId: outing.shortId });
   const buyerName = participants.find((p) => p.id === purchase.purchaserParticipantId)?.name ?? "—";
+  // Price edit and seat addition only handle the `unique` pricing mode.
+  const seatAndPriceEditable = purchase.pricingMode === "unique";
 
   return (
     <main className="mx-auto max-w-3xl px-6 pb-24 pt-10">
@@ -155,6 +159,27 @@ export default async function AdminDebtDetailPage({ params }: Props) {
             </li>
           ))}
         </ul>
+      </section>
+
+      {/* After the seats on purpose: fix who is served first, then the price,
+          so debts are not rebuilt on every added seat. */}
+      <section className="mb-8">
+        <h2 className="mb-3 text-[11px] font-mono uppercase tracking-[0.16em] text-ink-400">
+          prix
+        </h2>
+        {seatAndPriceEditable ? (
+          <AdminPurchasePriceForm
+            shortId={outing.shortId}
+            uniquePriceCents={purchase.uniquePriceCents}
+          />
+        ) : (
+          <p className="text-xs text-ink-400">{UNSUPPORTED_MODE_MESSAGE}</p>
+        )}
+        <p className="mt-3 text-[12px] text-ink-500">
+          Aucun mail n&rsquo;est envoyé par ces corrections, préviens les personnes concernées.
+          Chaque correction recalcule les dettes, y compris un montant ajusté ou une dette supprimée
+          à la main.
+        </p>
       </section>
 
       <section className="mb-8">

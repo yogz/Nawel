@@ -24,6 +24,10 @@ import {
   recomputeDebtsForPurchase,
 } from "@/features/sortie/lib/compute-debt-rows";
 import { mayBecomePurchaser } from "@/features/sortie/lib/swap-purchaser-rules";
+import {
+  adminPriceSchema,
+  UNSUPPORTED_MODE_MESSAGE,
+} from "@/features/sortie/lib/admin-purchase-corrections";
 import type { FormActionState } from "./outing-actions";
 import { formDataToObject } from "@/features/sortie/lib/form-data";
 
@@ -60,6 +64,8 @@ async function revalidateForOuting(outing: { slug: string | null; shortId: strin
   revalidatePath("/admin/dettes");
   revalidatePath(`/admin/dettes/${outing.shortId}`);
   revalidatePath(`/${canonical}/dettes`);
+  // Seat corrections change the public headcount.
+  revalidatePath(`/${canonical}`);
 }
 
 // Charge en un round-trip la dette + l'outing parente (slug/shortId pour
@@ -481,4 +487,118 @@ export async function adminUngiftAllocationAction(
   formData: FormData
 ): Promise<FormActionState> {
   return applyAdminAllocationGift(formData, false);
+}
+
+// ─── Admin corrections of an existing purchase (price, seats) ────────────────
+// Cf. docs/superpowers/specs/2026-12-05-sortie-admin-purchase-corrections-design.md
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type PurchaseRow = typeof purchases.$inferSelect;
+type OutingRef = { id: string; shortId: string; slug: string | null };
+
+function loadOutingRef(shortId: string): Promise<OutingRef | undefined> {
+  return db.query.outings.findFirst({
+    where: eq(outings.shortId, shortId),
+    columns: { id: true, shortId: true, slug: true },
+  });
+}
+
+function debtsSnapshot(tx: Tx, outingId: string) {
+  return tx
+    .select({
+      debtorParticipantId: debts.debtorParticipantId,
+      creditorParticipantId: debts.creditorParticipantId,
+      amountCents: debts.amountCents,
+      status: debts.status,
+    })
+    .from(debts)
+    .where(eq(debts.outingId, outingId));
+}
+
+/**
+ * Shared shell of every admin purchase correction. Locks the purchase row
+ * FIRST and hands that locked row to `correct`: checks, mutation and debt
+ * recompute must all use it, never a copy read before the transaction (the
+ * price or the purchaser may have changed in between).
+ *
+ * `correct` returns a refusal message, or null once it has written. It must
+ * refuse before writing anything; a `DebtLockError` thrown by the recompute
+ * rolls the whole correction back.
+ */
+async function runPurchaseCorrection(
+  outing: OutingRef,
+  correct: (tx: Tx, purchase: PurchaseRow) => Promise<string | null>
+): Promise<FormActionState> {
+  try {
+    const refusal = await db.transaction(async (tx) => {
+      const [purchase] = await tx
+        .select()
+        .from(purchases)
+        .where(eq(purchases.outingId, outing.id))
+        .for("update");
+      if (!purchase) {
+        return "Aucun achat enregistré sur cette sortie.";
+      }
+      return correct(tx, purchase);
+    });
+    if (refusal) {
+      return { message: refusal };
+    }
+  } catch (e) {
+    if (e instanceof DebtLockError) {
+      return { message: e.message };
+    }
+    throw e;
+  }
+  await revalidateForOuting(outing);
+  return {};
+}
+
+/**
+ * Admin edit of the per-seat price (mode `unique` only). Unlike the buyer's
+ * `editPurchaseAction`, it sends no e-mail: the admin tells people.
+ */
+export async function adminUpdatePurchasePriceAction(
+  _prev: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const session = await assertSortieAdmin();
+  const parsed = adminPriceSchema.safeParse(formDataToObject(formData));
+  if (!parsed.success) {
+    return { message: "Prix invalide. Saisis un montant entre 0 et 10 000 €." };
+  }
+  const { shortId, priceCents } = parsed.data;
+
+  const outing = await loadOutingRef(shortId);
+  if (!outing) {
+    return { message: "Sortie introuvable." };
+  }
+
+  return runPurchaseCorrection(outing, async (tx, purchase) => {
+    if (purchase.pricingMode !== "unique") {
+      return UNSUPPORTED_MODE_MESSAGE;
+    }
+    const debtsBefore = await debtsSnapshot(tx, outing.id);
+    await tx
+      .update(purchases)
+      .set({ uniquePriceCents: priceCents })
+      .where(eq(purchases.id, purchase.id));
+    // Recompute with the NEW price: passing the locked row as-is would
+    // re-derive every debt at the stale price.
+    const debtsAfter = await recomputeDebtsForPurchase(tx, {
+      ...purchase,
+      uniquePriceCents: priceCents,
+    });
+    await tx.insert(auditLog).values({
+      outingId: outing.id,
+      actorUserId: session.user.id,
+      action: ADMIN_AUDIT.PURCHASE_ADMIN_PRICE_UPDATED,
+      payload: JSON.stringify({
+        purchaseId: purchase.id,
+        before: { uniquePriceCents: purchase.uniquePriceCents, debts: debtsBefore },
+        after: { uniquePriceCents: priceCents, debts: debtsAfter },
+      }),
+    });
+    return null;
+  });
 }
