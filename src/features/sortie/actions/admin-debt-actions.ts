@@ -23,6 +23,7 @@ import {
   isLedgerLockingStatus,
   recomputeDebtsForPurchase,
 } from "@/features/sortie/lib/compute-debt-rows";
+import { mayBecomePurchaser } from "@/features/sortie/lib/swap-purchaser-rules";
 import type { FormActionState } from "./outing-actions";
 import { formDataToObject } from "@/features/sortie/lib/form-data";
 
@@ -115,7 +116,7 @@ export async function swapPurchaserAction(
   const [newBuyer, allocs, allDebts] = await Promise.all([
     db.query.participants.findFirst({
       where: eq(participants.id, newPurchaserParticipantId),
-      columns: { id: true, outingId: true },
+      columns: { id: true, outingId: true, response: true },
     }),
     db.query.purchaseAllocations.findMany({
       where: eq(purchaseAllocations.purchaseId, purchase.id),
@@ -128,10 +129,18 @@ export async function swapPurchaserAction(
   if (!newBuyer || newBuyer.outingId !== outing.id) {
     return { message: "Participant invalide." };
   }
-  if (!allocs.some((a) => a.participantId === newPurchaserParticipantId)) {
+  // Le payeur n'a pas besoin d'une place sur l'achat (il peut avoir payé pour
+  // les autres, comme un `ghostBuyer`) — cf. swap-purchaser-rules.
+  if (
+    !mayBecomePurchaser({
+      outingId: outing.id,
+      participantOutingId: newBuyer.outingId,
+      response: newBuyer.response,
+      hasAllocation: allocs.some((a) => a.participantId === newPurchaserParticipantId),
+    })
+  ) {
     return {
-      message:
-        "Le nouveau payeur n'a pas d'allocation sur cet achat. Réinitialise les allocations d'abord.",
+      message: "Le nouveau payeur doit être un participant confirmé ou avoir une place.",
     };
   }
   // `gifted` est toléré : c'est un état terminal sans paiement, le recalcul

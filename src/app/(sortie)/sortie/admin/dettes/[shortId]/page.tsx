@@ -117,7 +117,7 @@ export default async function AdminDebtDetailPage({ params }: Props) {
             shortId={outing.shortId}
             currentBuyerName={buyerName}
             candidates={participants
-              .filter((p) => p.hasAllocation)
+              .filter((p) => p.canBePurchaser)
               .map((p) => ({
                 participantId: p.id,
                 name: p.name,

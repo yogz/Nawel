@@ -33,7 +33,7 @@ export function SwapPurchaserForm({ shortId, currentBuyerName, candidates, locke
     const name = eligible.find((c) => c.participantId === target)?.name ?? "cette personne";
     if (
       !window.confirm(
-        `Marquer ${name} comme payeur ? Les dettes existantes seront recalculées (et ${currentBuyerName} deviendra débiteur de sa propre allocation).`
+        `Marquer ${name} comme payeur ? Les dettes seront recalculées. Chaque personne qui a une place la devra à ${name}, y compris ${currentBuyerName} s'il en a une.`
       )
     ) {
       e.preventDefault();
@@ -51,9 +51,7 @@ export function SwapPurchaserForm({ shortId, currentBuyerName, candidates, locke
 
   if (eligible.length === 0) {
     return (
-      <p className="text-xs text-ink-400">
-        Aucun autre participant n&rsquo;a d&rsquo;allocation sur cet achat.
-      </p>
+      <p className="text-xs text-ink-400">Aucun autre participant confirmé sur cette sortie.</p>
     );
   }
 

@@ -14,6 +14,7 @@ import {
   computeDebtRows,
   isLedgerLockingStatus,
 } from "../../src/features/sortie/lib/compute-debt-rows";
+import { mayBecomePurchaser } from "../../src/features/sortie/lib/swap-purchaser-rules";
 
 async function main() {
   const shortId = process.argv[2];
@@ -51,10 +52,23 @@ async function main() {
     where: eq(purchaseAllocations.purchaseId, purchase.id),
   });
 
-  const newBuyerHasAlloc = allocs.some((a) => a.participantId === newBuyerParticipantId);
-  if (!newBuyerHasAlloc) {
+  // Le payeur n'a pas besoin d'une place sur l'achat (il peut avoir payé pour
+  // les autres), mais il doit appartenir à CETTE sortie — même règle que
+  // swapPurchaserAction.
+  const newBuyer = await db.query.participants.findFirst({
+    where: eq(participants.id, newBuyerParticipantId),
+    columns: { id: true, outingId: true, response: true },
+  });
+  if (
+    !mayBecomePurchaser({
+      outingId: outing.id,
+      participantOutingId: newBuyer?.outingId ?? null,
+      response: newBuyer?.response ?? null,
+      hasAllocation: allocs.some((a) => a.participantId === newBuyerParticipantId),
+    })
+  ) {
     console.error(
-      "Le nouveau payeur n'a pas d'allocation sur cet achat — refus (l'incohérence pourrait fausser le total)."
+      "Refus : le nouveau payeur doit être un participant de cette sortie, confirmé ou servi par l'achat."
     );
     process.exit(1);
   }
